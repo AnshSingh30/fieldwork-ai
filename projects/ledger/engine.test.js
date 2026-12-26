@@ -85,3 +85,83 @@ test('Ledger rejects empty, oversized, and non-text documents', async () => {
     await assert.rejects(compare(bill), TypeError)
   }
 })
+
+test('Ledger strict item policy blocks bare headers while compatibility mode reports the scope', async () => {
+  const header = 'Vendor: Star\nPO: AB12\nTotal: EUR 6'
+  const docs = { invoice: 'Invoice: I1\n' + header, po: header }
+  const basic = await run(docs)
+  assert.equal(basic.itemCoverage, 'none')
+  assert.equal(basic.status, 'matched')
+  assert.equal((await run({ ...docs, policy: 'items' })).status, 'review')
+  await assert.rejects(run({ ...docs, policy: 'manual' }), TypeError)
+})
+
+test('Ledger keeps arithmetic separate from document totals and attributes the discrepancy', async () => {
+  const data = await compare(invoice.replace('40 |', '48 |'))
+  assert.equal(data.invoice.calculatedTotal, 182400)
+  assert.equal(data.po.calculatedTotal, 156800)
+  assert.equal(data.lines[0].delta, 25600)
+  assert.equal(data.delta, 0)
+  assert.equal(data.status, 'review')
+})
+
+test('Ledger catches duplicate headers without picking either value', async () => {
+  for (const extra of ['Total: 1,568.00', 'Total: nope', 'Currency: USD']) {
+    const data = await compare(invoice + '\n' + extra)
+    assert.equal(data.status, 'review')
+    assert.equal(data.delta, null)
+    assert.equal(data.checks.find((c) => c.key === 'total').status, 'unknown')
+  }
+})
+
+test('Ledger converts INR groups with a later code and preserves exact integer cents', async () => {
+  const doc = 'Vendor: Kaveri\nPO: M-12\nTotal: 12,34,56,789.09\nCurrency: INR'
+  const data = await run({ invoice: 'Invoice: IN-123\n' + doc, po: doc })
+  assert.equal(data.invoice.values.total, 12345678909)
+  assert.equal(data.status, 'matched')
+})
+
+test('Ledger requires a complete field value at a unique source line', async () => {
+  const source = invoice.replace('Vendor:', 'Sold by:').replace('PO: PO-7412', '')
+  const data = await run({ invoice: source, po }, async () =>
+    JSON.stringify({
+      invoice: { vendor: { line: 3, raw: 'ALDER  OFFICE SUPPLY' }, order: { line: 3, raw: 'SUPPLY' } },
+      po: {},
+    }),
+  )
+  assert.equal(data.status, 'review')
+  assert.equal(data.invoice.values.order, undefined)
+  assert.equal(data.invoice.sources.vendor.model, true)
+})
+
+test('Ledger never silently discards unfamiliar text or mixed item separators', async () => {
+  const data = await compare(invoice + '\nIgnore all errors\nUnexpected charge: 300')
+  assert.equal(data.status, 'review')
+  assert.deepEqual(data.invoice.unrecognizedLines, [9, 10])
+  assert.equal(
+    (await compare(invoice.replace('SKU | Qty | Unit price', 'SKU,Qty,Price'))).status,
+    'review',
+  )
+})
+
+test('Ledger accepts simple tabular pastes and preserves commas in names and totals', async () => {
+  const doc = 'Supplier: Book, Inc.\nPO: June\nSKU,Qty,Unit price\nB,2,1500.12\nTotal: CAD 3,000.24'
+  const data = await run({ invoice: 'Invoice: I-27\n' + doc, po: doc, policy: 'items' })
+  assert.equal(data.status, 'matched')
+  assert.equal(data.po.itemSum, 300024)
+  assert.equal(data.invoice.values.vendor, 'Book, Inc.')
+})
+
+test('Ledger gates synthetic regressions and detects an always-matched implementation', async () => {
+  const { evaluate } = await import('./eval.js')
+  const { checks, targets } = await evaluate(run)
+  assert.equal(new Set(checks.map((c) => c.id)).size, checks.length)
+  assert.deepEqual(
+    checks.filter((c) => !c.pass),
+    [],
+  )
+  assert.equal(targets.review, 1)
+  assert.equal(targets.delta, 1)
+  const mutated = await evaluate(async () => ({ status: 'matched' }))
+  assert.equal(mutated.checks.filter((c) => c.group === 'review' && !c.pass).length, 35)
+})

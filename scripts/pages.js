@@ -7,7 +7,19 @@ function copy(src, dest = src) {
   mkdirSync(dirname('dist/' + dest), { recursive: true })
   copyFileSync(src, 'dist/' + dest)
 }
-for (const file of ['app.js', 'art.js', 'helpers.js', 'logo.svg', 'style.css']) copy('public/' + file)
+for (const file of [
+  'app.js',
+  'art.js',
+  'helpers.js',
+  'logo.svg',
+  'style.css',
+  'runtime.js',
+  'worker.js',
+  'scoring.js',
+  'scores.js',
+  'report.js',
+])
+  copy('public/' + file)
 const page = readFileSync('public/index.html', 'utf8')
   .replace('<html lang="en">', '<html lang="en" data-browser-only>')
   .replace(
@@ -29,6 +41,7 @@ copy('projects/relay/model.js')
 copy('projects/relay/training.js')
 for (const id of ['atlas', 'relay', 'ledger', 'pulse', 'bench']) {
   const dir = 'projects/' + id + '/'
+  copy(dir + 'eval.js')
   copy(dir + 'engine.js')
   copy(dir + 'ui.js')
   const { sample, result } = await import('../dist/' + dir + 'ui.js')

@@ -7,15 +7,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Compare all five engines with the previous release
+        run: npm run evaluate
+      - name: Save evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fieldwork-evaluation
+          path: reports/evaluation.json
+          if-no-files-found: warn
+          retention-days: 30
       - run: npm test
       - name: Build and smoke test the production container
         run: |
@@ -28,7 +39,7 @@ jobs:
             -d '{"input":{"message":"I was charged twice"}}' http://127.0.0.1:4317/api/relay | grep -q Billing
       - name: Build and check browser examples
         run: npm run build
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         with:
           path: dist
@@ -49,4 +60,4 @@ jobs:
     steps:
       - name: Publish browser build
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,5 +1,7 @@
 import { plate, landscape } from './art.js'
-import { esc } from './helpers.js'
+import { esc, saveJson } from './helpers.js'
+import { background } from './runtime.js'
+let pageController
 const catalog = [
   [
     'atlas',
@@ -9,7 +11,7 @@ const catalog = [
     'Ask question',
     'BM25 retrieval',
     'Add a policy or handbook and ask a specific question. Atlas ranks passages by keyword relevance and checks how many question terms the passages cover. It returns quoted passages and line numbers or declines to answer.',
-    'The model receives your question and selected excerpts for cited synthesis. Check paraphrases against the original text.',
+    'The model receives your question and selected excerpts to select complete source sentences. Review the surrounding text for exceptions.',
   ],
   [
     'relay',
@@ -19,7 +21,7 @@ const catalog = [
     'Triage ticket',
     'Text classification',
     'Relay compares a ticket with examples in each support queue using TF-IDF and cosine similarity. Impact rules take priority. Review low-confidence routes manually. Its training set consists of synthetic tickets.',
-    'Only a standard reply template is sent for tone editing. Urgent P1, privacy and uncertain cases skip the model.',
+    'Only a standard reply template is sent to choose an approved greeting. Urgent P1, privacy and uncertain cases skip the model.',
   ],
   [
     'ledger',
@@ -38,7 +40,7 @@ const catalog = [
     'Spot unexpected shifts in daily metrics and forecast the next day.',
     'Analyze series',
     'Time series',
-    'Import a daily CSV for a metric like orders or service traffic. Pulse learns weekday patterns and a trend from up to eight prior weeks. It scores each new value against a robust range. Seasonality changes and holidays may trigger false alerts.',
+    'Import a daily CSV for a metric like orders or service traffic. Pulse learns weekday patterns and a trend from up to eight prior weeks. It scores each new value against a robust range and compares error with a weekly baseline. Optional labels are used only in the backtest. Seasonality changes and holidays may trigger false alerts.',
     'Pulse runs entirely on the Fieldwork server.',
   ],
   [
@@ -48,7 +50,7 @@ const catalog = [
     'Compare two sets of AI responses and catch regressions before release.',
     'Evaluate responses',
     'Regression testing',
-    'Give each example a prompt, baseline answer, candidate answer and required or forbidden phrases. Bench checks normalized phrase matches. A candidate needs the selected pass rate and zero new failures. These checks cannot establish factual correctness.',
+    'Give each example a prompt, two responses and a grading rule. Bench checks phrase lists, exact text or structured JSON. A release needs the selected pass rate with no regressions or critical failures. These checks cannot establish factual correctness.',
     'The model can summarize up to five failed cases. Its advice never changes the release decision.',
   ],
 ].map(([id, name, category, description, action, method, how, privacy], i) => ({
@@ -161,11 +163,11 @@ function guide() {
   <a href="${repo}#readme" target="_blank" rel="noopener">Setup and deployment guide ↗</a></div>
   <div class="panel"><h2>Why these five?</h2><p>We chose recurring tasks with results that a person can check. The selection draws on <a href="https://www.langchain.com/2026-state-of-agent-engineering">LangChain’s engineering survey</a>, <a href="https://cloud.google.com/resources/gen-ai-in-a-snap-back-office-of-the-future">Google Cloud’s back-office use cases</a> and <a href="https://openai.com/business/guides-and-resources/the-state-of-enterprise-ai-2025-report/">OpenAI’s enterprise report</a>.</p></div></section>`
 }
-async function workspace(p, rev) {
+async function workspace(p, rev, signal) {
   const ui = await import('../projects/' + p.id + '/ui.js')
   if (rev !== epoch) return
   root.innerHTML = `<section class="page ${p.id}">${back}
-  <div class="project-head"><div><div class="category">${p.num} / ${p.category}</div><h1>${p.name}</h1><p>${p.description}</p></div><div class="mini">${plate(p.id)}</div></div>
+  <div class="project-head"><div><div class="category">${p.num} / ${p.category}</div><h1>${p.name}</h1><p>${p.description}</p><a class="test-link" href="#evaluations/${p.id}">View evaluation results ↗</a></div><div class="mini">${plate(p.id)}</div></div>
   <details class="more"><summary>How it works · ${p.method}</summary><p>${p.how}</p><p>${privacyNote(p)}</p><a target="_blank" rel="noopener" href="${repo}/tree/main/projects/${p.id}">View source ↗</a></details>
   <div class="workspace"><div class="panel"><div class="bar"><h2>Input</h2><button id="reset" class="plain">Reset example</button></div><form></form></div>
   <div class="panel output"><div class="bar"><h2>Results</h2><button id="download" class="plain" hidden>↓ Export JSON</button></div>
@@ -174,7 +176,9 @@ async function workspace(p, rev) {
     out = $('#results'),
     state = $('#state'),
     download = $('#download')
-  let seq = 0
+  let seq = 0,
+    task
+  signal.addEventListener('abort', () => task?.abort(), { once: true })
   function setup() {
     form.innerHTML = `<div class="stack">${browserOnly ? '<p class="hint">Runs in your browser. Your data stays on this device.</p>' : ''}${ui.editor(ui.sample)}
     ${config.locked ? `<label>Workspace access token<input id="key" type="password" autocomplete="off" value="${esc(key)}" required></label>` : ''}
@@ -185,6 +189,7 @@ async function workspace(p, rev) {
     else execute(true)
   }
   form.oninput = () => {
+    task?.abort()
     seq++
     form.querySelector('[type=submit]').disabled = false
     $('#error').textContent = ''
@@ -193,8 +198,11 @@ async function workspace(p, rev) {
     out.replaceChildren()
   }
   async function execute(auto) {
+    task?.abort()
+    task = new AbortController()
+    const active = AbortSignal.any([task.signal, AbortSignal.timeout(32000)])
     const n = ++seq
-    const current = () => n === seq && epoch === rev
+    const current = () => n === seq && epoch === rev && !signal.aborted
     const submit = form.querySelector('[type=submit]')
     const input = Object.fromEntries(new FormData(form))
     const model = $('#model')?.checked === true
@@ -209,13 +217,11 @@ async function workspace(p, rev) {
     try {
       let data
       if (browserOnly) {
-        const { run } = await import('../projects/' + p.id + '/engine.js')
-        const start = performance.now()
-        const result = await run(input, null)
-        data = { result, usedModel: false, ms: Math.round((performance.now() - start) * 10) / 10 }
+        data = await background({ id: p.id, input }, active)
       } else {
         const response = await fetch('/api/' + p.id, {
           method: 'POST',
+          signal: active,
           headers,
           body: JSON.stringify({ input, model }),
         })
@@ -233,17 +239,7 @@ async function workspace(p, rev) {
       out.innerHTML = ui.result(data.result)
       ui.bindResult?.(out)
       download.hidden = false
-      download.onclick = () => {
-        const a = document.createElement('a')
-        a.download = p.id + '-' + time + '.json'
-        a.href = URL.createObjectURL(
-          new Blob([JSON.stringify({ project: p.id, time, ...data }, null, 2)], {
-            type: 'application/json',
-          }),
-        )
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-      }
+      download.onclick = () => saveJson(p.id + '-' + time + '.json', { project: p.id, time, ...data })
       if (!auto && innerWidth < 800) $('.output').scrollIntoView({ block: 'start' })
     } catch (err) {
       if (current()) {
@@ -262,19 +258,43 @@ async function workspace(p, rev) {
   setup()
 }
 async function render() {
+  pageController?.abort()
+  pageController = new AbortController()
+  const signal = pageController.signal
   const rev = ++epoch
   const id = location.hash.slice(1),
     p = get(id)
-  const tab = ['history', 'guide'].includes(id) ? id : 'projects'
+  const tab = /^evaluations(?:\/\w+)?$/.test(id)
+    ? 'evaluations'
+    : ['history', 'guide'].includes(id)
+      ? id
+      : 'projects'
   document.title =
-    (p?.name || { projects: 'AI Engineering Lab', history: 'Run history', guide: 'Guide' }[tab]) +
-    ' · Fieldwork'
+    (p?.name ||
+      {
+        projects: 'AI Engineering Lab',
+        evaluations: 'Evaluations',
+        history: 'Run history',
+        guide: 'Guide',
+      }[tab]) + ' · Fieldwork'
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.hash === '#' + tab))
   window.scrollTo(0, 0)
-  if (p) await workspace(p, rev)
+  if (tab === 'evaluations') {
+    const { show } = await import('./report.js')
+    if (!signal.aborted) show(root, id.split('/')[1], catalog, browserOnly, signal)
+  } else if (p) await workspace(p, rev, signal)
   else if (tab === 'history') activity()
   else if (tab === 'guide') guide()
   else cards()
 }
-window.addEventListener('hashchange', render)
-render()
+function navigate() {
+  const route = location.hash
+  render().catch(() => {
+    if (route !== location.hash) return
+    root.innerHTML =
+      '<section class="page"><h2>Could not load this page</h2><p>Check your connection and try again.</p><button>Reload</button></section>'
+    root.querySelector('button').onclick = () => location.reload()
+  })
+}
+window.addEventListener('hashchange', navigate)
+navigate()

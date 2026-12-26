@@ -108,3 +108,70 @@ test('falls back to original text on malformed or unsupported claims', async () 
     assert.match(result.answer, /Managers approve/)
   }
 })
+
+test('requires every clause to have its own evidence before sending any text', async () => {
+  const input = {
+    documents: 'Purchases require sign-off.\n\nThe accounts team approves ad campaigns.',
+    question: 'What do purchases require and who approves them?',
+  }
+  const data = await run(input, () => assert.fail('No related approver is available'))
+  assert.equal(data.mode, 'abstained')
+})
+
+test('an identifier must match even with otherwise high overlap', async () => {
+  const data = await run({
+    documents: 'Machine 12 accepts blue ink cartridges.',
+    question: 'Does machine 123 accept blue ink cartridges?',
+  })
+  assert.equal(data.mode, 'abstained')
+  assert.deepEqual(data.missing, ['123'])
+})
+
+test('contradictory permissions surface both sources for review without model use', async () => {
+  const data = await run(
+    {
+      documents: '# Visitor guide\nGuests may park here.\n\n# Notice\nGuests may not park here.',
+      question: 'May guests park here?',
+    },
+    () => assert.fail('No model should resolve this conflict'),
+  )
+  assert.equal(data.ambiguous, true)
+  assert.deepEqual(
+    data.sources.map((s) => s.start),
+    [2, 5],
+  )
+})
+
+test('rejects cherry-picked clauses and full but unrelated sentences', async () => {
+  const input = {
+    documents: 'Visitors can park for free only on Sundays. Staff can park for free every day.',
+    question: 'Can visitors park for free?',
+  }
+  for (const text of ['Visitors can park for free', 'Staff can park for free every day.']) {
+    const data = await run(input, async () => JSON.stringify([{ text, source: 1 }]))
+    assert.equal(data.fallback, true)
+    assert.match(data.answer, /only on Sundays/)
+  }
+})
+
+test('limits the model context to fully supported sources', async () => {
+  const input = {
+    documents: 'City passes expire monthly.\n\nStaff passes renew annually.',
+    question: 'When do city passes expire?',
+  }
+  const data = await run(input, async (_, user) => {
+    const { excerpts } = JSON.parse(user)
+    assert.deepEqual(excerpts, [{ id: 1, quote: 'City passes expire monthly.' }])
+    return JSON.stringify([{ text: excerpts[0].quote, source: 1 }])
+  })
+  assert.equal(data.mode, 'synthesis')
+})
+
+test('propagates transport errors without claiming a successful model run', async () => {
+  await assert.rejects(
+    run(inquiry, async () => {
+      throw new Error('Provider offline')
+    }),
+    /Provider offline/,
+  )
+})

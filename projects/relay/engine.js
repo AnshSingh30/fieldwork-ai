@@ -45,25 +45,46 @@ const queues = {
   },
 }
 
+// These high-cost incidents deliberately favor review over suppression.
 const exposureSignals = [
-  /\b(?:data breach|unauthori[sz]ed access|suspicious login)\b/i,
-  /\b(?:account|credentials?) (?:was |is |has been )?(?:compromised|hacked)\b/i,
-  /\b(?:private|personal|sensitive|customer) (?:data|files?|records?|information) (?:was |is |were |are )?(?:visible|exposed|leaked)\b/i,
-  /\b(?:see|view|access) (?:another|other|someone else['’]s) (?:customers?['’]?s? |users?['’]?s? )?(?:data|files?|invoices?|records?|accounts?)\b/i,
+  /\b(?:data breach|unauthori[sz]ed (?:access|login|sign[ -]?in)|suspicious (?:login|sign[ -]?in)|account takeover)\b/i,
+  /\b(?:accounts?|credentials?|passwords?) (?:was |is |has been |got |have been )?(?:compromised|hacked|stolen|leaked)\b/i,
+  /\b(?:took over|taken over|hacked|broke into|accessed|stole) (?:my|our) accounts?\b/i,
+  /\b(?:private|personal|sensitive|customer|client) (?:data|files?|records?|information|documents?) (?:was |is |were |are |has been |have been )?(?:visible|exposed|leaked|published|stolen)\b/i,
+  /\b(?:another|other|someone else's) (?:(?:customer|user|client|company|person)s?'?s? )?(?:(?:private|sensitive|personal) )?(?:data|files?|invoices?|records?|accounts?|documents?|details)\b/i,
+  /\b(?:login|sign[ -]?in|device|session)\b[^.!?;]{0,75}\b(?:do not|don't|did not|didn't|cannot|can't) (?:recogni[sz]e|authori[sz]e|initiate)\b/i,
+  /\b(?:unrecogni[sz]ed|unfamiliar|unknown) (?:device|login|sign[ -]?in|session)\b/i,
 ]
 
 const outageSignals = [
-  /\b(?:data loss|lost all (?:our |my )?data|major outage|(?:production|site|service) (?:is |went )?down)\b/i,
-  /\b(?:all users|everyone|entire (?:team|company|organization)) .{0,35}(?:locked out|blocked|cannot|can['’]t|unable)\b/i,
+  /\b(?:data loss|lost all (?:our |my )?data|(?:major|complete|global|total|widespread) outage)\b/i,
+  /\b(?:production|site|service|platform|api) (?:is |has been |went |remains )?(?:completely |fully )?(?:down|offline|unreachable|unavailable)\b/i,
+  /\b(?:all users|everyone|entire (?:team|company|organization)|whole (?:team|company|organization)) [^.!?;]{0,40}\b(?:locked out|blocked|cannot|can't|unable)\b/i,
+  /\b(?:nobody|no one)\b[^.!?;]{0,45}\bcan (?:log[ -]?in|sign[ -]?in|access|use|connect)\b/i,
+  /\b(?:unavailable|down|offline|blocked) for (?:everyone|all users)\b/i,
 ]
 
 const doubleCharge =
-  /\b(?:duplicate (?:charges?|payments?)|(?:charged|billed|debited|same amount appeared) twice)\b/i
+  /\b(?:duplicate (?:charges?|payments?)|double[ -](?:billed|charged)|(?:charged|billed|debited)(?: me| us| my card| our card)? twice|same amount appeared twice)\b/i
 const urgencySignals = [
   doubleCharge,
   /\b(?:locked out|blocked|urgent|outage|unavailable|billing error|app is down)\b/i,
-  /\b(?:cannot|can['’]t) (?:log|sign) in\b/i,
+  /\b(?:cannot|can't|unable to) (?:log[ -]?in|sign[ -]?in)\b/i,
 ]
+
+// Suppress only an immediately negated priority cue. Keep independent clauses intact.
+function hasSignal(text, pattern) {
+  for (const match of text.matchAll(new RegExp(pattern.source, 'gi'))) {
+    const before = text.slice(Math.max(0, match.index - 45), match.index)
+    if (
+      !/\b(?:not|no|never|isn't|wasn't|aren't|weren't|without|didn't)(?: (?:a|an|any|longer|signs of|evidence of))? $/i.test(
+        before,
+      )
+    )
+      return true
+  }
+  return false
+}
 
 function prioritize(text, impact) {
   if (exposureSignals.some((pattern) => pattern.test(text))) {
@@ -75,7 +96,7 @@ function prioritize(text, impact) {
   }
   if (impact === 'all')
     return { priority: 'P1', reason: 'The operator marked the whole organization as blocked.' }
-  if (outageSignals.some((pattern) => pattern.test(text))) {
+  if (outageSignals.some((pattern) => hasSignal(text, pattern))) {
     return {
       priority: 'P1',
       reason: 'The ticket suggests a major disruption or data loss. Verify scope immediately.',
@@ -83,17 +104,46 @@ function prioritize(text, impact) {
   }
   if (impact === 'team' || impact === 'blocked')
     return { priority: 'P2', reason: 'The operator reported blocked work or multiple people affected.' }
-  if (urgencySignals.some((pattern) => pattern.test(text))) {
+  if (urgencySignals.some((pattern) => hasSignal(text, pattern))) {
     return { priority: 'P2', reason: 'The ticket suggests a time-sensitive issue. Confirm the impact.' }
   }
   return { priority: 'P3', reason: 'No urgent signal detected. Confirm impact during review.' }
 }
 
 function chooseTemplate(label, text) {
-  if (label === 'billing' && doubleCharge.test(text)) {
+  if (label === 'billing' && hasSignal(text, doubleCharge)) {
     return 'I’m sorry the charge appears twice. Could you confirm whether both entries have posted or one is still pending? If available, please include the invoice reference. Leave out card numbers and bank details.'
   }
   return queues[label].reply
+}
+
+// Approve the complete reply, not just a set of prohibited phrases. The provider can
+// vary the greeting, but cannot introduce a new request, alter warnings or echo user input.
+const openings = [
+  'Thanks for reaching out.',
+  'Thank you for contacting support.',
+  'Thanks for bringing this to our attention.',
+  'Thanks for getting in touch.',
+]
+
+async function refine(draft, generate) {
+  const body = draft.slice(draft.indexOf('. ') + 2)
+  const options = openings.map((greeting) => greeting + ' ' + body)
+  const fallback = { draft, source: 'Local template · rewrite rejected' }
+  try {
+    const candidate = await generate(
+      'Choose the most suitable approved greeting for this support message. Replace only the first sentence with exactly one of these greetings and copy the rest unchanged. Return the entire reply as plain text. Approved greetings: ' +
+        openings.join(' | '),
+      draft,
+    )
+    if (typeof candidate !== 'string' || candidate.length > 650 || !options.includes(candidate.trim()))
+      return fallback
+    return { draft: candidate.trim(), source: 'Model-selected greeting' }
+  } catch (error) {
+    // Preserve explicit cancellations. A provider failure should not disable triage.
+    if (error?.name === 'AbortError') throw error
+    return { draft, source: 'Local template · provider unavailable' }
+  }
 }
 
 export async function run(input, generate) {
@@ -106,31 +156,32 @@ export async function run(input, generate) {
     throw new TypeError('Keep the subject within 180 characters.')
   if (!['unknown', 'blocked', 'team', 'all'].includes(impact))
     throw new TypeError('Select an impact level.')
-  const text = [subject, message].join(' ').replace(/\s+/g, ' ')
+  const text = [subject, message]
+    .filter(Boolean)
+    .join('. ')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u2060\uFEFF]/g, '')
+    .replace(/[‘’]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text || !message.replace(/[\s\u200B-\u200F\u2060\uFEFF]/g, ''))
+    throw new TypeError('Enter a visible customer message.')
   const { priority, reason, override } = prioritize(text, impact)
   const model = classify(text)
   const label = override || (model.accepted ? model.ranked[0].label : 'general')
   const queue = queues[label]
   const routing = override ? 'Safety rule' : model.accepted ? 'Text classifier' : 'Insufficient evidence'
-  let draft = chooseTemplate(label, text)
-  let source = 'Local template'
-  if (generate && !['privacy', 'general'].includes(label) && priority !== 'P1') {
-    // Only send fixed, trusted copy for tone refinement. No customer text leaves this engine.
-    const candidate = await generate(
-      'Rewrite this support reply in a warm, concise tone. Keep every warning. Never add URLs, promises, actions, deadlines, requests for sensitive information or new facts. Output only the plain text reply.',
-      draft,
-    )
-    if (
-      typeof candidate === 'string' &&
-      candidate.trim().length >= 30 &&
-      candidate.length <= 650 &&
-      !/[<>]|https?:|www\./i.test(candidate)
-    ) {
-      draft = candidate.trim()
-      source = 'Model rewrite'
-    } else source = 'Local template · rewrite rejected'
-  }
+  const local = chooseTemplate(label, text)
+  const protectedTicket = ['privacy', 'general'].includes(label) || priority === 'P1'
+  const { draft, source } =
+    generate && !protectedTicket
+      ? await refine(local, generate)
+      : { draft: local, source: 'Local template' }
   return {
+    protectedTicket,
+    routingNote: override
+      ? 'Potential exposure takes precedence over the classifier.'
+      : model.rejection || 'The nearest team met the minimum score, margin and vocabulary coverage.',
     queue: queue.name,
     priority,
     reason,

@@ -36,6 +36,15 @@ const aliases = new Map(
     '2fa': 'mfa',
     syncing: 'sync',
     exports: 'export',
+    uploads: 'upload',
+    downloads: 'download',
+    workflows: 'workflow',
+    integrations: 'integration',
+    timeouts: 'timeout',
+    requested: 'request',
+    improvements: 'improvement',
+    memberships: 'membership',
+    invites: 'invite',
     documents: 'files',
     loading: 'load',
     erase: 'delete',
@@ -55,7 +64,7 @@ function terms(text) {
       .normalize('NFKC')
       .replace(/\b(?:log(?:ging)?|sign)(?: |-)in\b/g, 'login')
       .replace(/\blog into\b/g, 'login')
-      .replace(/\btimes? out\b/g, 'timeout')
+      .replace(/\btim(?:es?|ed|ing)[ -]out\b/g, 'timeout')
       .match(/[a-z0-9]+/g) ?? []
   return [...new Set(words.filter((w) => w.length > 1 && !stop.has(w)).map((w) => aliases.get(w) || w))]
 }
@@ -107,28 +116,78 @@ function train(corpus) {
       .sort((a, b) => b.score - a.score)
     const [first, second] = ranked
     // Similarity is not a probability. Reject weak, poorly covered and tied predictions.
-    const ambiguous =
-      first.evidence.length === 1 &&
-      [
-        'account',
-        'user',
-        'team',
-        'data',
-        'request',
-        'error',
-        'report',
-        'app',
-        'access',
-        'workspace',
-        'email',
-      ].includes(first.evidence[0])
-    const accepted =
-      !ambiguous &&
-      first.score >= 0.105 &&
-      first.score - second.score >= 0.06 &&
-      query.size / Math.max(tokens.length, 1) >= 0.12
-    return { accepted, ranked: ranked.slice(0, 2), matched: query.size, total: tokens.length }
+    let rejection = ''
+    if (query.size === 0 || first.evidence.every((term) => generic.has(term))) {
+      rejection = 'No specific support topic was recognized.'
+    } else if (query.size / Math.max(tokens.length, 1) < 0.12) {
+      rejection = 'Too little of the message overlaps with the training vocabulary.'
+    } else if (first.score < 0.105) {
+      rejection = 'The closest team match is weak.'
+    } else if (first.score - second.score < 0.06) {
+      rejection = 'Two teams have similar matching scores.'
+    }
+    return {
+      accepted: !rejection,
+      rejection,
+      ranked: ranked.slice(0, 2),
+      matched: query.size,
+      total: tokens.length,
+    }
   }
 }
 
-export const classify = train(examples)
+const generic = new Set([
+  'account',
+  'user',
+  'team',
+  'data',
+  'request',
+  'error',
+  'report',
+  'app',
+  'access',
+  'workspace',
+  'email',
+  'question',
+  'available',
+  'new',
+  'change',
+  'status',
+  'project',
+  'projects',
+  'time',
+  'customer',
+  'link',
+  'page',
+  'last',
+  'back',
+  'need',
+  'support',
+  'use',
+  'someone',
+  'people',
+  'work',
+  'getting',
+  'received',
+  'service',
+])
+
+const score = train(examples)
+
+// Detect separate intents before assigning a queue, including when one dominates the full ticket.
+export function classify(text) {
+  const model = score(text)
+  const topics = new Set()
+  for (const part of text.split(/[.!?;]+\s*|\b(?:and|also|plus|separately)\b/i)) {
+    if (!part.trim()) continue
+    const clause = score(part)
+    if (clause.accepted) topics.add(clause.ranked[0].label)
+    if (topics.size > 1) {
+      model.accepted = false
+      model.rejection =
+        'Separate requests point to different teams. Split the ticket before assigning it.'
+      break
+    }
+  }
+  return model
+}

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { run as atlas } from './projects/atlas/engine.js'
 import { run as relay } from './projects/relay/engine.js'
 import { run as ledger } from './projects/ledger/engine.js'
@@ -8,6 +8,13 @@ import { run as bench } from './projects/bench/engine.js'
 import { run as pulse } from './projects/pulse/engine.js'
 
 const projects = { atlas, relay, ledger, bench, pulse }
+const fields = {
+  atlas: ['documents', 'question'],
+  relay: ['message', 'subject', 'impact'],
+  ledger: ['invoice', 'po', 'policy'],
+  pulse: ['series', 'limit'],
+  bench: ['cases', 'threshold'],
+}
 const types = {
   html: 'text/html',
   css: 'text/css',
@@ -24,7 +31,17 @@ function staticFiles() {
     })
   }
   include('/', 'public/index.html')
-  for (const name of ['app.js', 'art.js', 'style.css', 'helpers.js', 'logo.svg'])
+  for (const name of [
+    'app.js',
+    'art.js',
+    'style.css',
+    'helpers.js',
+    'logo.svg',
+    'report.js',
+    'runtime.js',
+    'scoring.js',
+    'scores.js',
+  ])
     include('/public/' + name, 'public/' + name)
   for (const id of Object.keys(projects))
     include('/projects/' + id + '/ui.js', 'projects/' + id + '/ui.js')
@@ -46,11 +63,13 @@ export function provider(env, request = fetch) {
     !(endpoint.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname))
   )
     throw Error('Model endpoint requires HTTPS or loopback.')
-  return async (system, user) => {
+  if (endpoint.username || endpoint.password || endpoint.hash)
+    throw Error('Model URL cannot include credentials or a fragment.')
+  return async (system, user, signal) => {
     const response = await request(endpoint, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.any([AbortSignal.timeout(25000), ...(signal ? [signal] : [])]),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.MODEL_API_KEY },
       body: JSON.stringify({
         model: env.MODEL_NAME,
@@ -61,8 +80,22 @@ export function provider(env, request = fetch) {
         ],
       }),
     })
-    if (!response.ok) throw Error('Provider rejected request')
-    const answer = (await response.json()).choices?.[0]?.message?.content
+    if (!response.ok || !response.body) {
+      await response.body?.cancel()
+      throw Error('Provider rejected request')
+    }
+    let size = 0
+    const chunks = []
+    for await (const part of response.body) {
+      size += part.length
+      if (size > 262144) throw Error('Provider response too large')
+      chunks.push(part)
+    }
+    const choice = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
+      .choices?.[0]
+    if (choice?.finish_reason && choice.finish_reason !== 'stop')
+      throw Error('Incomplete provider response')
+    const answer = choice?.message?.content
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 20000)
       throw Error('No usable response')
     return answer
@@ -76,9 +109,20 @@ export function makeServer(env = process.env, generate = provider(env)) {
   const local = ['localhost', '127.0.0.1', '::1'].includes(env.HOST || '127.0.0.1')
   if ((!local || env.NODE_ENV === 'production' || token) && (token.length < 32 || /\s/.test(token)))
     throw Error('Set FIELDWORK_TOKEN to a random token of at least 32 characters without whitespace.')
+  const modelQuota = Number(env.FIELDWORK_MODEL_RPM ?? 10)
+  if (!Number.isInteger(modelQuota) || modelQuota < 1 || modelQuota > 60)
+    throw Error('FIELDWORK_MODEL_RPM must be 1 to 60.')
   let concurrent = 0
   const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
     const path = req.url.split('?')[0]
+    const requestId = randomUUID()
+    const cancelled = new AbortController()
+    res.once('close', () => {
+      if (!res.writableFinished) cancelled.abort()
+    })
+    res.setHeader('X-Request-ID', requestId)
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader(
@@ -104,6 +148,18 @@ export function makeServer(env = process.env, generate = provider(env)) {
     const id = path.split('/')[2]
     if (path !== '/api/' + id || !Object.hasOwn(projects, id)) return fail(404, 'Unknown project.')
     if (req.method !== 'POST') return fail(405, 'Use POST.')
+    const received = performance.now()
+    if (env.FIELDWORK_LOG === '1')
+      res.once('finish', () =>
+        console.info(
+          JSON.stringify({
+            requestId,
+            project: id,
+            status: res.statusCode,
+            ms: Math.round(performance.now() - received),
+          }),
+        ),
+      )
     if (
       req.headers['sec-fetch-site'] &&
       !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])
@@ -117,8 +173,13 @@ export function makeServer(env = process.env, generate = provider(env)) {
         return fail(429, 'Server busy. Try again in a minute.')
     }
     if (!buckets.has(ip) || buckets.get(ip).until <= now)
-      buckets.set(ip, { until: now + 60000, count: 0 })
-    if (++buckets.get(ip).count > 60) return fail(429, 'Try again in a minute.')
+      buckets.set(ip, { until: now + 60000, count: 0, modelCalls: 0 })
+    const bucket = buckets.get(ip)
+    function rateLimited() {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.until - Date.now()) / 1000))))
+      return fail(429, 'Rate limit reached. Try again shortly.')
+    }
+    if (++bucket.count > 60) return rateLimited()
     if (token) {
       const actual = Buffer.from(req.headers.authorization || ''),
         expected = Buffer.from('Bearer ' + token)
@@ -126,6 +187,7 @@ export function makeServer(env = process.env, generate = provider(env)) {
         return fail(401, 'Check your workspace access token.')
     }
     if (req.headers['content-type']?.split(';')[0] !== 'application/json') return fail(415, 'Send JSON.')
+    if (Number(req.headers['content-length']) > 512000) return fail(413, 'Request exceeds 512 KB.')
     if (concurrent >= 12) return fail(503, 'Server busy. Try again soon.')
     concurrent++
     try {
@@ -138,7 +200,7 @@ export function makeServer(env = process.env, generate = provider(env)) {
       }
       let data
       try {
-        data = JSON.parse(Buffer.concat(chunks))
+        data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
       } catch {
         return fail(400, 'Invalid JSON.')
       }
@@ -149,15 +211,22 @@ export function makeServer(env = process.env, generate = provider(env)) {
         Object.values(data.input).some((v) => typeof v !== 'string')
       )
         return fail(400, 'Provide an input object with string fields.')
+      if (
+        Object.keys(data).some((k) => k !== 'model' && k !== 'input') ||
+        Object.keys(data.input).some((k) => !fields[id].includes(k)) ||
+        (Object.hasOwn(data, 'model') && typeof data.model !== 'boolean')
+      )
+        return fail(400, 'Check field names and use a boolean for model.')
       if (data.model === true && (!generate || id === 'pulse'))
         return fail(400, 'Model assistance unavailable.')
+      if (data.model === true && ++bucket.modelCalls > modelQuota) return rateLimited()
       let usedModel = false
       const callModel =
         data.model === true
           ? async (...args) => {
               usedModel = true
               try {
-                return await generate(...args)
+                return await generate(...args, cancelled.signal)
               } catch {
                 throw Error('MODEL_UNAVAILABLE')
               }
@@ -165,8 +234,10 @@ export function makeServer(env = process.env, generate = provider(env)) {
           : null
       const start = performance.now()
       const result = await projects[id](data.input, callModel)
+      if (cancelled.signal.aborted) return
       send(200, { result, usedModel, ms: Math.round((performance.now() - start) * 10) / 10 })
     } catch (error) {
+      if (cancelled.signal.aborted) return
       if (error.message === 'MODEL_UNAVAILABLE') fail(502, 'Model unavailable. Try running locally.')
       else if (error instanceof TypeError) fail(422, error.message)
       else fail(500, 'The project could not finish the run.')
@@ -174,6 +245,7 @@ export function makeServer(env = process.env, generate = provider(env)) {
       concurrent--
     }
   })
+  server.maxRequestsPerSocket = 250
   return server
 }
 if (import.meta.main) {
@@ -182,5 +254,9 @@ if (import.meta.main) {
   const server = makeServer().listen(port, host, () =>
     console.log(`Fieldwork listening on http://${host}:${port}`),
   )
-  for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => server.close())
+  for (const event of ['SIGINT', 'SIGTERM'])
+    process.once(event, () => {
+      server.close()
+      setTimeout(() => server.closeAllConnections(), 30000).unref()
+    })
 }

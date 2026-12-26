@@ -95,3 +95,54 @@ test('adapter sends server credentials only to configured endpoint and parses co
   })
   assert.equal(await generate('system', 'question'), 'response')
 })
+test('enforces the model request budget independently of ordinary runs', async (t) => {
+  let calls = 0
+  const request = await serve(t, { FIELDWORK_MODEL_RPM: '1' }, async () => {
+    calls++
+    return 'Review misses.'
+  })
+  const { sample: input } = await import('../projects/bench/ui.js')
+  assert.equal((await request('/api/bench', { input, model: true })).status, 200)
+  const limited = await request('/api/bench', { input, model: true })
+  assert.equal(limited.status, 429)
+  assert.ok(+limited.headers.get('Retry-After') > 0)
+  assert.equal((await request('/api/bench', { input })).status, 200)
+  assert.equal(calls, 1)
+  assert.throws(() => makeServer({ FIELDWORK_MODEL_RPM: '0' }), /MODEL_RPM/)
+})
+test('prevents silent option mistakes and issues separate request IDs', async (t) => {
+  const request = await serve(t)
+  const input = { message: 'Need an invoice' }
+  for (const body of [
+    { input, model: 'false' },
+    { input, extra: 'one' },
+    { input: { ...input, impct: 'all' } },
+  ])
+    assert.equal((await request('/api/relay', body)).status, 400)
+  const a = await request('/api/relay', { input })
+  const b = await request('/api/relay', { input })
+  assert.notEqual(a.headers.get('X-Request-ID'), b.headers.get('X-Request-ID'))
+  assert.equal(a.headers.get('cache-control'), 'no-store')
+})
+test('rejects truncated or unbounded model responses', async () => {
+  const env = { MODEL_API_KEY: 'placeholder', MODEL_NAME: 'test' }
+  for (const response of [
+    new Response('a'.repeat(270000)),
+    Response.json({ choices: [{ finish_reason: 'length', message: { content: 'partial' } }] }),
+  ]) {
+    await assert.rejects(provider(env, async () => response)('task', 'text'), /large|Incomplete/)
+  }
+  assert.throws(() => provider({ ...env, MODEL_ENDPOINT: 'https://user@localhost/v1' }))
+})
+test('report and assets served with no evaluation source or Node code', async (t) => {
+  const request = await serve(t)
+  for (const path of [
+    '/public/scores.js',
+    '/public/report.js',
+    '/public/scoring.js',
+    '/public/runtime.js',
+  ])
+    assert.equal((await request(path)).status, 200)
+  for (const path of ['/projects/relay/eval.js', '/scripts/evaluate.js'])
+    assert.equal((await request(path)).status, 404)
+})

@@ -1,6 +1,7 @@
 import { esc } from '../../public/helpers.js'
 
 export const sample = {
+  policy: 'items',
   invoice: `Invoice: INV-3084
 Vendor: Alder Office Supply
 PO: PO-7412
@@ -37,10 +38,17 @@ export function editor(input) {
       )
       .join('') +
     `
+    <label>Review policy
+      <select name="policy">
+        <option value="items"${input.policy === 'available' ? '' : ' selected'}>Require line items on both sides</option>
+        <option value="available"${input.policy === 'available' ? ' selected' : ''}>Allow header-only comparison</option>
+      </select>
+    </label>
     <details><summary>Supported fields and amounts</summary>
       <p class="hint">Use one label per line. Both documents need Vendor, PO, Currency and Total. Include the Invoice number on the bill. Optional fields include Subtotal, Tax, Shipping and Discount.</p>
+      <p class="hint">Unknown lines always require review. Include only the fields you want checked. Each document accepts up to 400 lines of 1,000 characters each and 24,000 characters in total.</p>
       <p class="hint">Use a decimal point and one currency per document. Accepted codes include USD, CAD, AUD, NZD, SGD, GBP, EUR, CHF and INR.</p>
-      <p class="hint">For item matching, include lines like PAD-A4 | 48 | 32.00 on both sides. Use whole quantities and unique item codes.</p>
+      <p class="hint">For item matching, include lines like PAD-A4 | 48 | 32.00 on both sides. Use whole quantities and unique item codes. For comma or tab separated rows, add a matching header like SKU,Qty,Unit price first. Omit thousands separators in comma separated prices.</p>
     </details>`
   )
 }
@@ -88,7 +96,8 @@ const titles = {
   discount: 'Discount',
 }
 function cell(doc, key) {
-  const value = key === 'total' ? amount(doc.values[key], doc.values.currency) : doc.values[key]
+  const value =
+    typeof doc.values[key] === 'number' ? amount(doc.values[key], doc.values.currency) : doc.values[key]
   return `<td>${esc(value ?? '—')}${doc.sources[key]?.model ? '<br><span class="badge warn">Suggested</span>' : ''}</td>`
 }
 
@@ -104,13 +113,43 @@ function source(doc, name) {
     ${doc.items.map((item) => `<tr><td>Item</td><td>${esc(item.sku)}</td><td>${item.line}</td></tr>`).join('')}</tbody></table>`
 }
 
+function arithmetic(invoice, po) {
+  const rows = [
+    ['Item sum', invoice.itemSum, po.itemSum],
+    ...['subtotal', 'tax', 'shipping', 'discount'].map((key) => [
+      titles[key],
+      invoice.values[key],
+      po.values[key],
+    ]),
+    ['Calculated total', invoice.calculatedTotal, po.calculatedTotal],
+  ].filter(([, left, right]) => left != null || right != null)
+  if (!rows.length) return ''
+  return `<details><summary>Check the arithmetic</summary>
+    <p class="hint">Start with the stated subtotal or item sum, add tax and shipping, then subtract discounts. A dash means the figure was unavailable.</p>
+    <table><thead><tr><th>Amount</th><th>Invoice</th><th>Order</th></tr></thead>
+    <tbody>${rows.map(([name, left, right]) => `<tr><th scope="row">${name}</th><td>${esc(amount(left, invoice.values.currency))}</td><td>${esc(amount(right, po.values.currency))}</td></tr>`).join('')}</tbody></table>
+  </details>`
+}
+
+function lineStatus(line, currency) {
+  if (!line.reasons.length) return ''
+  const difference =
+    line.delta == null
+      ? 'Check'
+      : line.delta === 0
+        ? 'Same cost'
+        : (line.delta > 0 ? '+' : '') + amount(line.delta, currency)
+  return `<br><span class="badge warn">${esc(difference)}</span>`
+}
+
 export function result(data) {
   const { invoice, po, issues, checks, lines, delta } = data
   const review = issues.length > 0
+  const matchedLabel = data.itemCoverage === 'none' ? 'Headers match only' : 'Compared fields match'
   const item = (record, currency) =>
     record ? esc(record.quantity + ' × ' + amount(record.unit, currency)) : '—'
   return `<div class="stack">
-    <div><span class="badge ${review ? 'warn' : 'good'}">${review ? 'Needs review' : 'Compared fields match'}</span>
+    <div><span class="badge ${review ? 'warn' : 'good'}">${review ? 'Needs review' : matchedLabel}</span>
     <h3>Invoice ${esc(invoice.values.invoice ?? 'ID missing')}</h3></div>
     <div class="metrics">
       <div><strong>${esc(amount(delta, invoice.values.currency))}</strong>${delta == null ? 'Not comparable' : delta < 0 ? 'Below order' : delta > 0 ? 'Above order' : 'Difference'}</div>
@@ -139,10 +178,11 @@ export function result(data) {
     ${
       lines.length
         ? `<div><h3>Line items</h3><table><thead><tr><th>SKU</th><th>Billed</th><th>Ordered</th></tr></thead>
-      <tbody>${lines.map((line) => `<tr><th scope="row">${esc(line.sku)}${line.reasons.length ? '<br><span class="badge warn">Check</span>' : ''}</th><td>${item(line.billed, invoice.values.currency)}</td><td>${item(line.ordered, po.values.currency)}</td></tr>`).join('')}</tbody></table></div>`
+      <tbody>${lines.map((line) => `<tr><th scope="row">${esc(line.sku)}${lineStatus(line, invoice.values.currency)}</th><td>${item(line.billed, invoice.values.currency)}</td><td>${item(line.ordered, po.values.currency)}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="hint">Header checks only. No item lines were recognized.</p>'
     }
+    ${arithmetic(invoice, po)}
     <details><summary>Show extraction evidence</summary>${source(invoice, 'Invoice')}${source(po, 'Purchase order')}</details>
-    <p class="hint">Only recognized fields are compared. Confirm the source documents and receipt of goods before authorizing payment.</p>
+    <p class="hint">${data.policy === 'items' ? 'Both documents must include items.' : 'Header-only comparisons are allowed.'} Confirm the source documents and receipt of goods before authorizing payment.</p>
   </div>`
 }

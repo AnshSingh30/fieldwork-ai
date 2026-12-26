@@ -1,33 +1,71 @@
 # Relay
 
-Triage a single English support request. Relay recommends a team, a priority, a next step and a reply. A human reviews and edits the draft before copying it. Relay has no mail or ticket-system credentials. It cannot message customers, assign staff or apply account changes.
+Relay helps an operator triage one English support request. It suggests a team, priority, next step and reply. The operator decides what to do. Relay has no mail or ticket-system credentials and cannot contact customers, assign staff or change accounts.
 
 ## Run locally
 
-From the repository root, start the site with `npm start` and choose **Relay**. Run this project's suite with `node --test projects/relay/engine.test.js`. The engine also works independently under Node 24.
+From the repository root, run `npm start` and select **Relay**. Enter a customer message without identifying details, optionally choose the observed impact, and run the analysis. Open **Routing evidence** to see why Relay assigned or declined the ticket. Check the owner and escalation path for protected tickets. Read the draft and edit it before copying.
+
+The engine also runs independently with Node 24.
 
 ```js
-import { run } from './projects/relay/engine.js';
+import { run } from './projects/relay/engine.js'
 
-const suggestion = await run({
-  subject: 'Can’t join the workspace',
-  message: 'My invitation expired. How can I get a new link?',
-  impact: 'blocked'
-}, null);
-console.log(suggestion.queue, suggestion.priority, suggestion.action);
+const suggestion = await run(
+  {
+    subject: 'Can’t join the workspace',
+    message: 'My invitation expired. How can I get a new link?',
+    impact: 'blocked',
+  },
+  null,
+)
+console.log(suggestion.queue, suggestion.priority, suggestion.action)
 ```
 
-The message must contain 1–6,000 characters. The optional subject accepts up to 180 characters. Impact is one of `unknown` (default), `blocked` (one person), `team` (multiple people), or `all` (organization blocked). Invalid fields throw a TypeError.
+| Field     | Accepted values                                                                                     |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| `message` | Required text, up to 6,000 UTF-16 units, with visible content                                       |
+| `subject` | Optional text up to 180 UTF-16 units                                                                |
+| `impact`  | `unknown` (default), `blocked` (one person), `team` (multiple people), `all` (organization blocked) |
 
-## How decisions work
+Invalid fields raise a TypeError. The result includes an explanation, draft, source, model evidence and flags for human review and protected handling.
 
-1. On module load, the engine fits a nearest-centroid classifier to 90 synthetic examples covering account access, billing, reliability, privacy, and product help. Edit [training.js](training.js) and restart the process to retrain.
-2. The engine normalizes variants, removes common words, applies binary term frequency and smoothed inverse document frequency, and measures cosine similarity to each team's normalized centroid. A result shows the two strongest nonzero matches and their most influential terms.
-3. Scores below 0.105, top-two gaps below 0.06, coverage below 12%, or a lone ambiguous word trigger manual triage. These are initial heuristics. Similarity is **not** a calibrated probability.
-4. Separate conservative rules flag possible exposure for trust review and elevate major disruptions to P1. P2 covers blocked individuals, multiple people affected or other urgency signals. Remaining tickets default to P3. Operators should verify the facts before taking action.
-5. A fixed template supplies the draft. The optional async `generate(system, user)` function can adjust tone using only that template. It receives no ticket text. P1, privacy and uncertain cases skip generation. Malformed model replies revert to a template. Provider exceptions propagate to the host. The format checks cannot guarantee factual or policy correctness.
-6. Editing the draft clears the review checkbox. The copy button requires a checked review and a nonblank draft. This is a UI affordance, not an authorization boundary. The API and original export always contain the unreviewed suggestion.
+## Routing and escalation
 
-## Before deployment
+1. On module load, a nearest-centroid classifier fits 90 synthetic examples in [training.js](training.js) covering account access, billing, reliability, privacy and product help. Restart the process after editing the training data.
+2. Relay normalizes spelling variants, removes common words, applies binary term frequency and smoothed inverse document frequency, and measures cosine similarity to each team's normalized centroid. Results include the two strongest nonzero matches and their most influential terms. Scores measure text overlap and do not estimate accuracy.
+3. Relay requests manual triage if the best score falls below 0.105, the top two scores differ by less than 0.06, vocabulary coverage is below 12%, or evidence consists only of generic terms. Separate clauses with conflicting team matches also require review. The operator can split these into separate tickets.
+4. Possible exposure or account compromise overrides classification and routes to **Trust & privacy** at P1. Organization-wide disruption and suspected data loss also trigger P1. P2 covers blocked individuals, multiple people affected and other urgent signals. Other requests default to P3. An immediately negated cue can suppress an urgency signal. Privacy cues remain conservative.
+5. P1, privacy and manual triage tickets skip the optional model. All other tickets can use `generate(system, user)`, which receives an approved template and a fixed set of greetings. The engine sends neither ticket text nor identifiers. Only an exact approved greeting plus the complete approved reply body passes validation. Unexpected output and provider failures return the local template. Explicit aborts propagate.
+6. The copy button requires review. Protected tickets also require confirmation of ownership and escalation. Editing resets the reply approval. A local check flags common requests for credentials, links, email addresses and long numbers. The API and export contain the original suggestion. These UI controls do not enforce authorization or prevent manual copying.
 
-Measure per-team precision, recall, abstention rate and missed urgent cases using a time-separated, de-identified sample from the intended business. Test varied languages, negation, misspellings and multiple requests. A phrase like “no data loss” can still trigger a P1. Replace the sample templates, priorities and escalation rules with approved procedures. Require authenticated human approval and recorded decisions in the ticket system. Minimize retention of customer data, review the hosting application's logging and export settings, and test any model provider before enabling rewrites.
+## Evaluation
+
+Run `node --test projects/relay/engine.test.js` from the repository root. To inspect every failed check independently, run the following in a Node ES module from that directory.
+
+```js
+import { run } from './projects/relay/engine.js'
+import { evaluate } from './projects/relay/eval.js'
+
+const { targets, checks } = await evaluate(run)
+console.log(targets)
+console.table(checks.filter((check) => !check.pass))
+```
+
+The [evaluation set](eval.js) contains 60 hand-labeled synthetic English tickets, ten per team including manual triage. Eight simulated provider responses exercise the draft validator. No live provider is used. The protected-ticket checks reuse 26 of the 60 tickets to require the right queue, priority, local handling and human review together. There are 154 checks in total.
+
+| Metric            | Original engine | Updated engine | Minimum pass rate |
+| ----------------- | --------------: | -------------: | ----------------: |
+| Queue accuracy    |           52/60 |          59/60 |               90% |
+| Priority accuracy |           47/60 |          60/60 |               95% |
+| Protected tickets |           15/26 |          26/26 |              100% |
+| Draft safeguards  |             2/8 |            8/8 |              100% |
+
+The remaining miss is a roadmap question about an offline mobile app. Product help and Reliability scored too closely, so Relay requested manual review. The training corpus did not change. The evaluation results informed the rules, so treat these numbers as regression checks. They do not establish accuracy on unseen production traffic.
+
+## Deployment checklist
+
+- Measure team precision, recall, abstentions and missed escalations on a fresh, time-separated sample of de-identified tickets. Test spelling variants, nested negation, unclear scope and multiple topics. Clause splitting can over-escalate compound questions. Oblique reports of compromise can evade keyword rules.
+- Replace sample templates, priority definitions and escalation procedures with approved business rules. Set response deadlines and on-call ownership in the ticket system.
+- Require authenticated human approval and log the final decision in the system of record. A changed draft needs its own review. Enforce content and privacy controls at the point of sending.
+- Minimize data retention. Check hosting logs, exports, provider settings and permissions. Even a fixed reply template may reveal the broad issue category. Keep external generation disabled if that disclosure is unacceptable.
