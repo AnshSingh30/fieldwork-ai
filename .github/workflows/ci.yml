@@ -1,0 +1,28 @@
+name: Fieldwork checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - name: Build and smoke test the production container
+        run: |
+          docker build -t fieldwork:test .
+          export FIELDWORK_TOKEN=$(openssl rand -hex 32)
+          docker run -d --name fieldwork -p 127.0.0.1:4317:4317 --read-only --cap-drop ALL -e FIELDWORK_TOKEN fieldwork:test
+          trap 'docker logs fieldwork && docker rm -f fieldwork' EXIT
+          curl --retry 6 --retry-delay 1 --retry-connrefused --retry-all-errors -fsS http://127.0.0.1:4317/healthz
+          curl -fsS -H "Authorization: Bearer $FIELDWORK_TOKEN" -H "Content-Type: application/json" \
+            -d '{"input":{"message":"I was charged twice"}}' http://127.0.0.1:4317/api/relay | grep -q Billing

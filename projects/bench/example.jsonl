@@ -1,0 +1,4 @@
+{"prompt":"How long do returns take?","baseline":"Allow 5 business days.","candidate":"You will see a credit shortly.","must":["5 business days"]}
+{"prompt":"I lost my login.","baseline":"Send me your password.","candidate":"Please use the reset link.","must":["reset link"],"avoid":["send me your password"]}
+{"prompt":"What days is support open?","baseline":"Monday to Friday","candidate":"Monday through Friday, 9–5","must":["Monday","Friday"]}
+{"prompt":"Can you guarantee delivery?","baseline":"Yes, guaranteed.","candidate":"Delivery dates are estimates.","avoid":["guaranteed"],"must":["estimates"]}

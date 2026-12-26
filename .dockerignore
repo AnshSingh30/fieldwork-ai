@@ -1,0 +1,9 @@
+*
+!package*.json
+!server.js
+!public/
+!public/**
+!projects/
+!projects/**
+**/*.test.js
+**/*.md
