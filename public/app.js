@@ -73,12 +73,16 @@ const historyKey = 'fieldwork.activity.v1'
 let layout = 'grid',
   key = '',
   epoch = 0
-let config
-try {
-  config = await (await fetch('/api/config')).json()
-} catch {
-  config = {}
-}
+const browserOnly = document.documentElement.hasAttribute('data-browser-only')
+const privacyNote = (p) =>
+  browserOnly ? 'All processing stays in this browser. No data is sent to a model provider.' : p.privacy
+let config = {}
+if (!browserOnly)
+  try {
+    config = await (await fetch('/api/config')).json()
+  } catch {
+    config = {}
+  }
 function history() {
   try {
     return JSON.parse(localStorage.getItem(historyKey) || '[]').filter((row) => get(row.id))
@@ -151,18 +155,18 @@ function activity() {
 function guide() {
   root.innerHTML = `<section class="page guide">${back}<h1>Field guide</h1>
   <p>Each project starts with a real run on fictional data. Change the inputs and run it again. Download the JSON report before leaving the page.</p>
-  <div class="panel stack"><h2>Choose a project</h2>${catalog.map((p) => `<details class="item"><summary>${p.name} · ${p.category}</summary><p>${p.how}</p><p>${p.privacy}</p><a href="#${p.id}">Open ${p.name} ↗</a></details>`).join('')}</div>
-  <div class="panel stack"><h2>Data and models</h2><p>Local runs use the Fieldwork server. It processes submissions in memory. Run history saves timing metadata in this browser. Exports may contain your source text.</p>
+  <div class="panel stack"><h2>Choose a project</h2>${catalog.map((p) => `<details class="item"><summary>${p.name} · ${p.category}</summary><p>${p.how}</p><p>${privacyNote(p)}</p><a href="#${p.id}">Open ${p.name} ↗</a></details>`).join('')}</div>
+  <div class="panel stack"><h2>Data and models</h2><p>${browserOnly ? 'This public demo runs in your browser. Your input stays on this device.' : 'Local runs use the Fieldwork server. It processes submissions in memory.'} Run history saves timing metadata in this browser. Exports may contain your source text.</p>
   <p>${config.model ? 'Optional model assistance is enabled on this server. Select it for a run only if you can share the indicated data with the configured provider.' : 'No external model is configured. All five projects work without API keys.'} Remove confidential details before testing and verify all outputs.</p>
   <a href="${repo}#readme" target="_blank" rel="noopener">Setup and deployment guide ↗</a></div>
   <div class="panel"><h2>Why these five?</h2><p>We chose recurring tasks with results that a person can check. The selection draws on <a href="https://www.langchain.com/2026-state-of-agent-engineering">LangChain’s engineering survey</a>, <a href="https://cloud.google.com/resources/gen-ai-in-a-snap-back-office-of-the-future">Google Cloud’s back-office use cases</a> and <a href="https://openai.com/business/guides-and-resources/the-state-of-enterprise-ai-2025-report/">OpenAI’s enterprise report</a>.</p></div></section>`
 }
 async function workspace(p, rev) {
-  const ui = await import('/projects/' + p.id + '/ui.js')
+  const ui = await import('../projects/' + p.id + '/ui.js')
   if (rev !== epoch) return
   root.innerHTML = `<section class="page ${p.id}">${back}
   <div class="project-head"><div><div class="category">${p.num} / ${p.category}</div><h1>${p.name}</h1><p>${p.description}</p></div><div class="mini">${plate(p.id)}</div></div>
-  <details class="more"><summary>How it works · ${p.method}</summary><p>${p.how}</p><p>${p.privacy}</p><a target="_blank" rel="noopener" href="${repo}/tree/main/projects/${p.id}">View source ↗</a></details>
+  <details class="more"><summary>How it works · ${p.method}</summary><p>${p.how}</p><p>${privacyNote(p)}</p><a target="_blank" rel="noopener" href="${repo}/tree/main/projects/${p.id}">View source ↗</a></details>
   <div class="workspace"><div class="panel"><div class="bar"><h2>Input</h2><button id="reset" class="plain">Reset example</button></div><form></form></div>
   <div class="panel output"><div class="bar"><h2>Results</h2><button id="download" class="plain" hidden>↓ Export JSON</button></div>
   <div id="state" role="status"></div><div id="results"></div></div></div></section>`
@@ -172,9 +176,9 @@ async function workspace(p, rev) {
     download = $('#download')
   let seq = 0
   function setup() {
-    form.innerHTML = `<div class="stack">${ui.editor(ui.sample)}
+    form.innerHTML = `<div class="stack">${browserOnly ? '<p class="hint">Runs in your browser. Your data stays on this device.</p>' : ''}${ui.editor(ui.sample)}
     ${config.locked ? `<label>Workspace access token<input id="key" type="password" autocomplete="off" value="${esc(key)}" required></label>` : ''}
-    ${config.model && p.id !== 'pulse' ? `<label><span><input type="checkbox" id="model"> Use model assistance</span></label><p class="hint">${p.privacy}</p>` : ''}
+    ${config.model && p.id !== 'pulse' ? `<label><span><input type="checkbox" id="model"> Use model assistance</span></label><p class="hint">${privacyNote(p)}</p>` : ''}
     <button class="primary" type="submit">${p.action} →</button><div role="alert" class="bad" id="error"></div></div>`
     ui.bind?.(form)
     if (config.locked && !key) state.textContent = 'Enter an access token to run this project.'
@@ -203,19 +207,27 @@ async function workspace(p, rev) {
     state.textContent = 'Running…'
     out.replaceChildren()
     try {
-      const response = await fetch('/api/' + p.id, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ input, model }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw Error(data.error)
+      let data
+      if (browserOnly) {
+        const { run } = await import('../projects/' + p.id + '/engine.js')
+        const start = performance.now()
+        const result = await run(input, null)
+        data = { result, usedModel: false, ms: Math.round((performance.now() - start) * 10) / 10 }
+      } else {
+        const response = await fetch('/api/' + p.id, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ input, model }),
+        })
+        data = await response.json()
+        if (!response.ok) throw Error(data.error)
+      }
       if (!current()) return
       const time = Date.now()
       if (!auto) record({ id: p.id, time, model: data.usedModel, ms: data.ms })
       state.textContent = [
         auto ? 'Example' : 'Complete',
-        data.usedModel ? 'Model-assisted' : 'Local',
+        data.usedModel ? 'Model-assisted' : browserOnly ? 'In browser' : 'Local',
         data.ms + ' ms',
       ].join(' · ')
       out.innerHTML = ui.result(data.result)

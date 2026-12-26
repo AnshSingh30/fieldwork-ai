@@ -10,7 +10,8 @@
     "test": "node --test",
     "dev": "node --watch server.js",
     "check": "prettier --check \"**/*.{js,css,html}\"",
-    "format": "prettier --write \"**/*.{js,css,html}\""
+    "format": "prettier --write \"**/*.{js,css,html}\"",
+    "build": "node scripts/pages.js"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "6.0.0",

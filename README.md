@@ -2,6 +2,8 @@
 
 [![Fieldwork checks](https://github.com/AnshSingh30/fieldwork-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/AnshSingh30/fieldwork-ai/actions/workflows/ci.yml)
 
+[**Open the live website**](https://anshsingh30.github.io/fieldwork-ai/)
+
 Five working engineering projects share one website and a small HTTP API. Each project has a standalone Node.js engine, sample inputs, a browser workspace and tests. Run every example without an API key.
 
 | Project | Problem | Method | Example result |
@@ -24,7 +26,7 @@ npm test
 npm start
 ```
 
-Open [Fieldwork](http://127.0.0.1:4317). Select a project to run a fictional example. Replace its inputs, run again and export the result as JSON. Review all generated text and flagged decisions before taking action. This repository runs a server and needs a Node or container host.
+Open [Fieldwork](http://127.0.0.1:4317). Select a project to run a fictional example. Replace its inputs, run again and export the result as JSON. Review all generated text and flagged decisions before taking action. The local version includes the Node API and optional model integration.
 
 For development, use `npm run dev` for server changes. Restart the server after editing static files, which are read at startup. Use `npm run format` and `npm run check` to keep source formatting consistent.
 
@@ -65,6 +67,12 @@ Set `MODEL_NAME` and `MODEL_API_KEY` in the server environment. `MODEL_ENDPOINT`
 
 Model assistance requires explicit selection for each form. A provider may charge for requests and retain data. Atlas can send the question and shortlisted excerpts, Ledger can send both documents, Relay sends only a template, and Bench can send failed cases. Pulse never calls the provider. A configured model is optional and provider tests use simulated responses. Check provider compatibility and data handling before enabling this on sensitive inputs.
 
+## Public website
+
+[GitHub Pages](https://anshsingh30.github.io/fieldwork-ai/) runs all five local engines in the browser. Inputs stay on the visitor's device. The static build has no API access, external generation or provider credentials. Each project has a shareable link, for example [Atlas](https://anshsingh30.github.io/fieldwork-ai/#atlas).
+
+Run `npm run build` to produce `dist/` and smoke-test each bundled example. Serve that directory over HTTP to preview the static site. After checks pass on main, GitHub Actions deploys this directory to Pages.
+
 ## Container deployment
 
 Build the image, generate an access token and bind the container to loopback for a staging check. Keep the token in a secret manager when deploying. Enter the same token in the workspace to run projects.
@@ -76,7 +84,7 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:4317:4317 \
   -e FIELDWORK_TOKEN fieldwork:local
 ```
 
-The image runs as a non-root user. It sets `NODE_ENV=production`, `HOST=0.0.0.0` and `PORT=4317`. Production mode and non-loopback binds require a token with at least 32 non-whitespace characters. The shared token protects project execution. The static UI and health endpoints remain accessible. The [workflow](.github/workflows/ci.yml) checks formatting, runs tests, builds the container and exercises an authenticated API call. It does not publish images or deploy a service.
+The image runs as a non-root user. It sets `NODE_ENV=production`, `HOST=0.0.0.0` and `PORT=4317`. Production mode and non-loopback binds require a token with at least 32 non-whitespace characters. The shared token protects project execution. The static UI and health endpoints remain accessible. The [workflow](.github/workflows/ci.yml) checks formatting, runs tests, builds the container and exercises an authenticated API call. Only the static website is published. The workflow does not publish container images or deploy an API.
 
 ## Before a public or customer deployment
 

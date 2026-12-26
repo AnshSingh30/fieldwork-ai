@@ -26,3 +26,27 @@ jobs:
           curl --retry 6 --retry-delay 1 --retry-connrefused --retry-all-errors -fsS http://127.0.0.1:4317/healthz
           curl -fsS -H "Authorization: Bearer $FIELDWORK_TOKEN" -H "Content-Type: application/json" \
             -d '{"input":{"message":"I was charged twice"}}' http://127.0.0.1:4317/api/relay | grep -q Billing
+      - name: Build and check browser examples
+        run: npm run build
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          path: dist
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish browser build
+        id: deployment
+        uses: actions/deploy-pages@v4
